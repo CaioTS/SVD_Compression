@@ -42,7 +42,8 @@ Signals:
 
 | Parameter | Value | Meaning |
 |---|---|---|
-| `nfir` | 8000 | FIR length (19.2 s) |
+| `nfir` | 8000 | Identified FIR length (19.2 s) |
+| `len_filter` | 7246 | FIR length used: 5 % accommodation time of the 2nd mode (~32 Hz) |
 | `mu` | 0.4 | NLMS step size: the best single-pass value for 8000 taps (sweep in the code comment) |
 | `reg` | 1e-3 | NLMS regularization (as in the notebook) |
 | `avg_time` | 5 s | The coefficients are averaged over the last 5 s |
@@ -67,11 +68,14 @@ Signals:
       joint SVD (`rank_joint = rank`). Each mode is a pair of complex conjugate
       poles.
    3. Half-power damping ζ = (f_h − f_l)/(2f) and accommodation time
-      t = −ln(thr)/(2π ζ f). Length = ceil(max t · fs).
+      t = −ln(thr)/(2π ζ f). Length = ceil(t of the 2nd mode (~32 Hz) at 5 % · fs)
+      = 7246. The slowest (~5 Hz) mode would need 14044 taps (§5), so it is
+      truncated.
    4. Head length `n_delay`: chosen from the data (§4).
    5. `choose_RC(len_filter − n_delay, "extend", 1.5)` gives the matrix size. If
       "extend" needs more samples than the 8000 identified, the size is reduced
-      until the tail fits. With n_delay = 6, this gives 108 × 74 = 7992.
+      until the tail fits. With n_delay = 6, the tail has 7240 samples and this
+      gives 102 × 71 = 7242 (extended by 2 samples).
 3. **Stacking**: `format_W(h[n_delay:], C)`, the same as `methodology.py`. It is
    column-major: column j holds samples j·R … j·R + R − 1. The compressed tail
    is rebuilt with `ravel(order="F")`.
@@ -115,7 +119,7 @@ are not:
 These first samples are kept as a direct FIR, the "head". In the simulation
 d = 2 was exact. On real data, d is chosen from the measured responses:
 
-1. For d = 0 … 20, the tail h[d:] is stacked with the same R × C (95 × 84), so all
+1. For d = 0 … 20, the tail h[d:] is stacked with the same R × C (99 × 73), so all
    cases are comparable.
 2. Each tail is compressed with r = 6, and the error of the whole response is
    computed with the head kept.
@@ -127,14 +131,14 @@ tails.
 
 | d | 0 | 2 | 4 | 5 | **6** | 10 | 20 |
 |---|---|---|---|---|---|---|---|
-| Individual S (dB) | −17.29 | −17.59 | −17.92 | −18.00 | **−18.01** | −18.01 | −18.04 |
-| Individual F (dB) | −17.49 | −17.58 | −17.77 | −17.78 | **−17.79** | −17.80 | −17.77 |
-| Joint S (dB) | −16.82 | −17.26 | −17.74 | −17.84 | **−17.85** | −17.85 | −17.87 |
-| Joint F (dB) | −16.76 | −17.01 | −17.31 | −17.32 | **−17.34** | −17.36 | −17.38 |
+| Individual S (dB) | −17.78 | −18.10 | −18.43 | −18.50 | **−18.51** | −18.52 | −18.53 |
+| Individual F (dB) | −18.37 | −18.47 | −18.60 | −18.61 | **−18.63** | −18.61 | −18.68 |
+| Joint S (dB) | −17.16 | −17.63 | −18.14 | −18.23 | **−18.25** | −18.27 | −18.28 |
+| Joint F (dB) | −17.44 | −17.76 | −18.14 | −18.18 | **−18.20** | −18.20 | −18.25 |
 
 - The error falls until d ≈ 5–6 and is flat afterwards. **n_delay = 6** samples
   (14.4 ms).
-- The gain over d = 2 is about 0.6 dB (S) and 0.3 dB (F). It is small, because
+- The gain over d = 2 (joint SVD) is about 0.6 dB (S) and 0.4 dB (F). It is small, because
   the error with r = 6 is dominated by the identification noise and the modes that
   are not modelled.
 - Figure: `Real_head_length.pdf`. It shows the first 30 samples of h and the error
@@ -145,7 +149,7 @@ tails.
 In the stacked matrix (R × C blocks), the two singular values of a mode are not
 equal, so the pairs are hard to see. In the Hankel matrix of the tail, each mode
 gives two almost equal singular values. The Hankel matrix used here is
-L × K = 1000 × 6993, and both sizes are much longer than the period of the
+L × K = 1000 × 6243, and both sizes are much longer than the period of the
 slowest mode.
 
 Each term σᵢ uᵢ vᵢᵀ is turned back into a time series by diagonal averaging: the
@@ -155,13 +159,13 @@ pair shows which resonance it carries.
 | Pair | Secondary σ/σ1 | Feedback σ/σ1 | Peak |
 |---|---|---|---|
 | σ1, σ2 | 1.000, 0.998 | 1.000, 0.998 | 31.9 Hz |
-| σ3, σ4 | 0.489, 0.488 | 0.455, 0.454 | 88.6 Hz |
-| σ5, σ6 | 0.370, 0.366 | 0.105, 0.104 | 4.95 Hz |
-| σ7, σ8 (not modelled) | 0.095, 0.095 | 0.088, 0.088 | 93.9 Hz (S) / 92.2 Hz (F) |
+| σ3, σ4 | 0.489, 0.487 | 0.454, 0.453 | 88.6 Hz |
+| σ5, σ6 | 0.362, 0.359 | 0.103, 0.102 | 4.95 Hz |
+| σ7, σ8 (not modelled) | 0.094, 0.094 | 0.077, 0.077 | 93.9 Hz (S) / 92.2 Hz (F) |
 
 - **The three modelled modes:** each is clearly one pair of equal singular values.
-- **5 Hz in the feedback path:** this pair (0.105) is only slightly above the 4th
-  pair (0.088). The 5 Hz mode is weak at that sensor.
+- **5 Hz in the feedback path:** this pair (0.103) is only slightly above the 4th
+  pair (0.077). The 5 Hz mode is weak at that sensor.
 - **The 4th pair:** a weaker resonance next to the 89 Hz mode, at 93.9 Hz in S and
   92.2 Hz in F. The first three modes match within 0.01 Hz, so this one is
   probably not a pole shared by both paths (to verify). It is not modelled
@@ -178,78 +182,95 @@ rank 2m_s"
 Poles shared by S and F give the same directions; the others do not.
 
 - **Principal angles** between the rank-6 subspaces of S and F:
-  - U: 86.7°, 82.1°, 10.4°, 3.0°, 2.3°, 2.1°;
-  - V: 89.2°, 82.8°, 11.3°, 1.6°, 0.8°, 0.7°.
+  - U: 43.5°, 26.1°, 3.5°, 3.2°, 2.1°, 1.7°;
+  - V: 36.2°, 21.1°, 3.3°, 2.5°, 0.8°, 0.7°.
 
-  About 4 directions are shared and 2 are not. Possible reason (my own reasoning,
-  not verified): in F, the 5 Hz pair is at the level of the 92 Hz pair, so the 6th
-  direction of F mixes the two.
+  An angle θ is 0° when a direction exists in both subspaces and 90° when it is
+  orthogonal to the whole other subspace; cos²θ is the fraction of energy of
+  that direction found in the other subspace. Four directions are shared
+  (≤ 3.5°, cos²θ ≈ 1). The last two are shared only in part (cos²θ = 0.53 and
+  0.81 in U; 0.65 and 0.87 in V).
+  - The 4 shared directions come from the two strong modes (32 and 89 Hz).
+  - In the stacked matrix of F, σ5…σ8 = 0.087, 0.079, 0.076, 0.071 are almost
+    equal, so the 5th and 6th directions of F are not well defined: the weak 5 Hz
+    mode of F mixes with the 92–94 Hz component and the noise
+    (Golyandina2013, p. 48: close singular values cause mixing). Part of the
+    5 Hz direction of F falls in its 7th–8th directions (24–26 % of the energy of
+    F's 8th direction is inside the rank-6 subspace of S).
+  - Because these directions are ill-defined, the large angles are unstable:
+    with the old 8000-tap FIR they were 86.7° and 82.1° (U).
+  - (my own reasoning, not verified)
 - **Error vs. coefficients** (`Real_Joint_nonshared.pdf`), both paths:
 
 | | r | Coefficients | Error S | Error F |
 |---|---|---|---|---|
-| Individual | 6 | 2196 | −18.19 dB | −18.58 dB |
-| Joint | 6 | 1176 | −17.94 dB | −17.23 dB |
-| Joint | 10 | 2032 | −19.68 dB | −18.85 dB |
+| Individual | 6 | 2088 | −18.46 dB | −18.49 dB |
+| Joint | 6 | 1122 | −18.25 dB | −18.10 dB |
+| Joint | 10 | 1942 | −20.01 dB | −19.65 dB |
 
-- **Same r:** the joint SVD is 0.3 dB (S) and 1.4 dB (F) worse in coefficient
+- **Same r:** the joint SVD is 0.2 dB (S) and 0.4 dB (F) worse in coefficient
   error.
 - **Same coefficient count:** the joint SVD has the lower error.
 - These errors use the whole response with the head kept, so they differ slightly
   from the head sweep, which uses a different R × C.
 
-## 5. The 5 % length (why the FIR stays at 8000 taps)
+## 5. The 5 % length (why N comes from the 2nd mode)
 
 The methodology's 5 % length is set by the ~5 Hz mode. Its half-power band is
 about one FFT bin wide, so the damping it gives depends on the FIR length itself:
 
 | FIR length | ζ at 5 Hz (half-power) | 5 % length |
 |---|---|---|
-| 2500 | 0.0099 | ~4500 |
-| 6000 | 0.0055 | ~7300 |
+| 2500 | 0.0133 | 4857 |
+| 6000 | 0.0052 | 7684 |
 | 8000 | 0.0029 | 14044 |
 
-The decay of the impulse-response envelope gives ζ ≈ 0.0023 for this mode, which
-means ~41 s (~17000 taps) to reach 5 %. The FIR is therefore **fixed at 8000
-taps**. The script prints the 5 % length and states that the 5 Hz mode is not
-fully settled.
+(rerun on 2026-12-02 with μ = 0.4; the FFT bin at 8000 taps is 0.052 Hz, wider
+than the 5 Hz half-power band, ~0.028 Hz.)
+
+The decay of the impulse-response envelope gives ζ ≈ 0.0024 for this mode, which
+means ~40 s (~16700 taps) to reach 5 %. Therefore N is set by the 5 %
+accommodation time of the **2nd mode (31.93 Hz): 17.42 s → 7246 taps**, which
+fits in the 8000 identified taps. The 5 Hz mode is truncated before reaching 5 %.
 
 ## 6. Results (current run)
 
-Methodology: modes at 4.94, 31.93 and 88.7 Hz. r = 6. n_delay = 6.
-R × C = 108 × 74. len_total = 7998.
+Methodology: modes at 4.94, 31.93 and 88.7 Hz. r = 6. N = 7246 (5 % of the
+2nd mode). n_delay = 6. R × C = 102 × 71. len_total = 7248.
 
 **Normalized singular values of the stacked matrices (first 8):**
 
 | | σ1 | σ2 | σ3 | σ4 | σ5 | σ6 | σ7 | σ8 |
 |---|---|---|---|---|---|---|---|---|
-| Secondary | 1 | 0.912 | 0.792 | 0.197 | 0.169 | 0.154 | 0.086 | 0.085 |
-| Feedback | 1 | 0.930 | 0.773 | 0.188 | 0.096 | 0.082 | 0.065 | 0.062 |
-| Joint [X_s X_f] (U) | 1 | 0.922 | 0.848 | 0.202 | 0.161 | 0.145 | 0.087 | 0.084 |
-| Joint [X_s; X_f] (V) | 1 | 0.921 | 0.783 | 0.191 | 0.127 | 0.116 | 0.072 | 0.064 |
+| Secondary | 1 | 0.935 | 0.622 | 0.545 | 0.286 | 0.245 | 0.093 | 0.070 |
+| Feedback | 1 | 0.925 | 0.585 | 0.503 | 0.087 | 0.079 | 0.076 | 0.071 |
+| Joint [X_s X_f] (U) | 1 | 0.925 | 0.672 | 0.576 | 0.222 | 0.196 | 0.082 | 0.073 |
+| Joint [X_s; X_f] (V) | 1 | 0.929 | 0.603 | 0.523 | 0.208 | 0.180 | 0.067 | 0.060 |
 
 **Errors (r = 6):**
 
 | | Coef. error S / F | Output NMSE S / F |
 |---|---|---|
-| FIR (7998 taps) | 0 / 0 | −9.32 / −9.64 dB |
-| Individual SVD | 0.123 / 0.118 | −9.21 / −9.43 dB |
-| Joint SVD | 0.127 / 0.138 | −9.21 / −9.42 dB |
+| FIR (7248 taps) | 0 / 0 | −9.24 / −9.56 dB |
+| Individual SVD | 0.119 / 0.119 | −9.13 / −9.38 dB |
+| Joint SVD | 0.122 / 0.124 | −9.12 / −9.39 dB |
+
+(The 8000-tap identified FIR has NMSE −9.32 / −9.65 dB.)
 
 **Resources (both paths) and compression against the FIR:**
 
 | | Memory | Coefficients | Operations | Compression mem / coefs / ops |
 |---|---|---|---|---|
-| FIR | 31992 | 15996 | 31990 | — |
-| Individual SVD (r = 6) | 19636 | 2196 | 4402 | 38.6 / 86.3 / 86.2 % |
-| Joint SVD (r = 6) | 18616 | 1176 | 4534 | 41.8 / 92.6 / 85.8 % |
+| FIR | 28992 | 14496 | 28990 | — |
+| Individual SVD (r = 6) | 17950 | 2088 | 4186 | 38.1 / 85.6 / 85.6 % |
+| Joint SVD (r = 6) | 16984 | 1122 | 4318 | 41.4 / 92.3 / 85.1 % |
 
 **Noise floor (whole response, relative to ‖h‖²):**
 
 | | Individual | Joint | Noise floor |
 |---|---|---|---|
-| Secondary | −18.2 dB | −17.9 dB | −13.9 dB |
-| Feedback | −18.6 dB | −17.2 dB | −15.5 dB |
+| Secondary | −18.5 dB | −18.2 dB | −14.3 dB |
+| Feedback | −18.5 dB | −18.1 dB | −15.9 dB |
 
 The report `Relatorio_Joint_SVD_Real.md` explains these results, together with
 the tests made with 4 modes (r = 8 and r = 10), which were not adopted.

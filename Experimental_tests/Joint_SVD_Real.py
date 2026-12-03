@@ -123,21 +123,40 @@ print(f"{len(frequencies)} resonances -> rank r = {rank}")
 
 rank_joint = rank # Same number of branches in the joint SVD (r = 2 x modes)
 
+# %% FIGURE: IDENTIFIED IMPULSE RESPONSES AND FREQUENCY RESPONSES (dissertation)
+fig = make_subplots(rows=2, cols=1, vertical_spacing=0.15,
+                    subplot_titles=("Resposta ao impulso identificada", "Resposta em frequência"))
+for name, h, color in [("Caminho secundário", wsecimpulse, "#1f77b4"),
+                       ("Caminho de <i>feedback</i>", wfbkimpulse, "#ff7f0e")]:
+    fig.add_trace(go.Scatter(x=np.arange(len(h)) / fs, y=h, name=name, legendgroup=name,
+                             line=dict(color=color, width=1)), row=1, col=1)
+    f_db, m_db = np.fft.rfftfreq(len(h), 1 / fs), 20 * np.log10(np.abs(np.fft.rfft(h)) + 1e-12)
+    fig.add_trace(go.Scatter(x=f_db, y=m_db, name=name, legendgroup=name, showlegend=False,
+                             line=dict(color=color, width=1)), row=2, col=1)
+for f0 in frequencies:
+    fig.add_vline(x=f0, line=dict(color="gray", dash="dot"), row=2, col=1)
+fig.update_xaxes(title_text="Tempo (s)", row=1, col=1)
+fig.update_xaxes(title_text="Frequência (Hz)", range=[0, fs / 2], row=2, col=1)
+fig.update_yaxes(title_text="Amplitude", row=1, col=1)
+fig.update_yaxes(title_text="Magnitude (dB)", row=2, col=1)
+fig.update_layout(template="plotly_white", width=900, height=650)
+save_fig(fig, "Real_identified_paths.pdf")
+
 # %% METHODOLOGY: ACCOMMODATION TIME AND FILTER LENGTH
 acc_time = np.array([-np.log(t) / (2 * np.pi * damping_coef * frequencies) for t in Threshold])
 filter_lengths = {t: int(np.ceil(acc_time[i].max() * fs)) for i, t in enumerate(Threshold)}
 for i, t in enumerate(Threshold):
     print(f"Threshold {t:.2f}: times {np.round(acc_time[i], 2)} s -> {filter_lengths[t]} samples")
 
-# The 5 % length is longer than the 8000 identified taps. It is set by the
-# ~5 Hz mode, whose half-power band is only about one FFT bin wide, so its
-# value depends on the FIR length itself (it was ~4500 with 2500 taps, ~6700
-# with 6000 and ~14000 with 8000). The envelope of the impulse response gives
-# ~41 s (~17000 taps) for this mode. The FIR is kept at 8000 taps: the 5 Hz
-# mode is not fully settled at its end.
-len_filter = min(filter_lengths[0.05], nfir)
-print(f"5 % length: {filter_lengths[0.05]} samples; FIR used: {len_filter} taps "
-      f"({'5 Hz mode not fully settled' if filter_lengths[0.05] > nfir else 'settled'})")
+# The FIR length is set by the 5 % accommodation time of the SECOND mode
+# (~32 Hz), not of the slowest one. The ~5 Hz mode would need far more taps
+# than the 8000 identified (its half-power band is about one FFT bin wide and
+# the envelope gives ~40 s, ~16700 taps), so it is truncated before reaching 5 %.
+mode_len = np.argsort(frequencies)[1] # Index of the 2nd mode (in frequency)
+len_filter = int(np.ceil(acc_time[Threshold.index(0.05), mode_len] * fs))
+assert len_filter <= nfir
+print(f"5 % length of the {frequencies[mode_len]:.2f} Hz mode: {len_filter} taps "
+      f"(slowest mode would need {filter_lengths[0.05]})")
 
 # %% HEAD AND TAIL: CHOICE OF THE HEAD LENGTH n_delay
 # The tail h[d:] is a sum of decaying exponentials (2 per mode, rank 2M), but
