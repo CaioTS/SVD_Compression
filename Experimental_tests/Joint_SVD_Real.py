@@ -85,6 +85,21 @@ x = data.dac1.values
 y_s = data.imu2accz.values - np.mean(data.imu2accz.values) # Secondary path output
 y_f = data.imu1accz.values - np.mean(data.imu1accz.values) # Feedback path output
 
+# Excitation check (Arranjo experimental): sampling period, distribution and
+# whiteness of the DAC1 noise. Whiteness: fraction of the normalized
+# autocorrelation lags 1..100 inside +-2/sqrt(N) (about 95 % for white noise).
+dt = np.diff(data.time.values)
+xc = x - np.mean(x)
+r = np.fft.irfft(np.abs(np.fft.rfft(xc, 2 * len(xc)))**2)[:len(xc)]
+r = r / r[0]
+bound = 2 / np.sqrt(len(xc))
+print(f"Sampling period {np.median(dt) * 1e3:.3f} ms (min {dt.min() * 1e3:.3f}, "
+      f"max {dt.max() * 1e3:.3f}) -> fs = {fs:.2f} Hz")
+print(f"DAC1: min {x.min():.4f}, max {x.max():.4f}, std {x.std():.4f} "
+      f"(uniform on [-1, 1]: {1 / np.sqrt(3):.4f})")
+print(f"Autocorrelation lags 1-100: {np.mean(np.abs(r[1:101]) < bound) * 100:.0f} % "
+      f"inside +-{bound:.4f}, max |r| = {np.abs(r[1:101]).max():.4f}")
+
 def identify(x, y, n):
     f = Adaptive.FIRNLMS(memorysize=n, stepsize=mu, regularization=reg,
                          wwavgwindow=int(round(avg_time * fs)))
@@ -368,6 +383,58 @@ for name, h, hi, hj, nt in [("secondary", hs, hs_ind, hs_joint, ns_taps),
           f"{floor:12.1f}")
 
 
+# %% NOISE FLOOR CHECK: WHITE INPUT AND EQUAL VARIANCE ON ALL TAPS
+# The floor above assumes (1) a white input and (2) the same noise variance on
+# every tap. (1) Welch PSD of DAC1: for white noise its spread across frequency
+# should be close to the scatter of the estimate itself, about
+# 10 log10(e) / sqrt(K) dB with K averaged segments (my own approximation;
+# 50 % overlap makes the segments slightly correlated). (2) The identification
+# (with the same non-causal taps) is repeated on the two disjoint halves of
+# the test. The difference h1 - h2 removes the true response and any error
+# common to both halves, so (h1 - h2)^2 / 2 estimates the random noise on each
+# causal tap; it is compared with the non-causal taps of the same two runs.
+from scipy.signal import welch
+nseg = 1024
+f_w, P_w = welch(x - np.mean(x), fs=fs, nperseg=nseg)
+P_db = 10 * np.log10(P_w[1:-1])
+K_w = 2 * len(x) // nseg - 1
+print(f"\nInput PSD (Welch, {nseg} samples, K = {K_w}): std {P_db.std():.2f} dB "
+      f"(white-noise scatter ~ {10 * np.log10(np.e) / np.sqrt(K_w):.2f} dB)")
+
+def noncausal_run(xx, yy, D):
+    """Same NLMS as noncausal_taps, on a data segment; returns all taps."""
+    f = Adaptive.FIRNLMS(memorysize=nfir + D, stepsize=mu, regularization=reg,
+                         wwavgwindow=int(round(avg_time * fs)))
+    f.run(xx[D:], yy[:len(yy) - D], maxiter=None)
+    return f.wwavg
+
+half = len(x) // 2
+blk = 500
+noise_ratio = {}
+print(f"Disjoint halves: causal-tap noise (h1 - h2)^2 / 2 relative to the non-causal "
+      f"taps of the same runs, per {blk}-tap block (dB):")
+for name, y in [("secondary", y_s), ("feedback", y_f)]:
+    h1 = noncausal_run(x[:half], y[:half], nacausal)
+    h2 = noncausal_run(x[half:], y[half:], nacausal)
+    nc_msq = np.mean(np.r_[h1[:nacausal], h2[:nacausal]]**2)
+    dd2 = (h1 - h2)[nacausal:nacausal + len_total]**2 / 2
+    nb = len_total // blk
+    blocks = 10 * np.log10(dd2[:nb * blk].reshape(nb, blk).mean(axis=1) / nc_msq)
+    noise_ratio[name] = 10 * np.log10(dd2.mean() / nc_msq)
+    print(f"  {name:10s} {np.round(blocks, 1)}")
+    print(f"  {'':10s} whole filter ({len_total} taps): {noise_ratio[name]:+.1f} dB")
+
+print("Margin SER - floor (dB): non-causal floor | floor scaled by the halves")
+for name, h, hi, hj, nt in [("secondary", hs, hs_ind, hs_joint, ns_taps),
+                            ("feedback", hf, hf_ind, hf_joint, nf_taps)]:
+    floor = 10 * np.log10(len_total * np.mean(nt**2) / np.sum(h**2))
+    for lab, hc in [("individual", hi), ("joint", hj)]:
+        ser = -20 * np.log10(relerr(h, hc))
+        m = ser + floor # Error energy below the noise energy (dB)
+        # If the causal-tap noise is noise_ratio dB below the non-causal level,
+        # the floor moves by noise_ratio and the margin by the same amount.
+        print(f"  {name:10s} {lab:10s} {m:5.1f} | {m + noise_ratio[name]:5.1f}")
+
 # %% COMPRESSION RATES AGAINST THE FIR (both paths together)
 # Same metric as methodology.py (calc_fir_utilization, calc_svd_utilizations,
 # head_resources). The joint SVD stores U and V once, plus one rj x rj core per
@@ -397,6 +464,66 @@ for name, (m, c, o) in resources.items():
     rates = [100 * (1 - v / f) for v, f in zip((m, c, o), resources["FIR"])]
     print(f"{name:24s} {m:8d} {c:8d} {o:8d} | mem {rates[0]:5.1f}  coefs {rates[1]:5.1f}  "
           f"ops {rates[2]:5.1f}")
+
+# Storage with a 16-bit word (fixed point, no quantization study yet) and
+# operations per second at the sampling rate.
+wordlen = 16
+for name, (m, c, o) in resources.items():
+    print(f"{name:24s} memory {m * wordlen / 1e3:7.1f} kbit ({wordlen}-bit words), "
+          f"{o * fs / 1e6:5.2f} M operations/s at fs = {fs:.2f} Hz")
+
+
+# %% EQUAL-BUDGET BASELINE: TRUNCATED FIR WITH THE SAME NUMBER OF COEFFICIENTS
+# Keeps the first n taps of each path, with n = coefficients of the compressed
+# filter / 2 (2 paths). Shows that the accuracy comes from the SVD structure
+# and not only from the coefficient budget. SER = -20 log10(relative error).
+def truncated(h, n):
+    hc = h.copy(); hc[n:] = 0
+    return hc
+
+print(f"\nEqual-budget truncated FIR (SER, dB):")
+for name, (_, coefs, _) in list(resources.items())[1:]:
+    n = coefs // 2
+    print(f"  {name:24s} budget {coefs:5d} -> {n} taps/path: "
+          f"secondary {-20 * np.log10(relerr(hs, truncated(hs, n))):5.1f}, "
+          f"feedback {-20 * np.log10(relerr(hf, truncated(hf, n))):5.1f}, "
+          f"ops {2 * calc_fir_utilization(n)[2]}")
+
+
+# %% JOINT SVD vs. ITERATIVE GLRAM (same B, same cores)
+# The joint SVD takes U from the SVD of [Xs Xf] and V from the SVD of [Xs; Xf]
+# (one pass). GLRAM (Jalmby2024, Eq. 3 and Algorithm 1) minimizes
+# sum_j ||X_j - U M_j V^T||_F^2 by alternating: V = leading eigenvectors of
+# sum_j X_j^T U U^T X_j, U = leading eigenvectors of sum_j X_j V V^T X_j^T,
+# M_j = U^T X_j V. Same structure and number of coefficients as the joint SVD,
+# so only the error can change. Started from the joint SVD U, on the same
+# normalized matrices.
+import scipy.linalg as sla
+
+def glram(mats, U0, r, n_iter=50):
+    Ug = U0.copy()
+    for _ in range(n_iter):
+        Vg = np.linalg.eigh(sum(Xm.T @ Ug @ Ug.T @ Xm for Xm in mats))[1][:, ::-1][:, :r]
+        Ug = np.linalg.eigh(sum(Xm @ Vg @ Vg.T @ Xm.T for Xm in mats))[1][:, ::-1][:, :r]
+    return Ug, Vg
+
+Ug, Vg = glram([Xs_n, Xf_n], U, rank_joint)
+hs_glram = rebuild(hs, Ug @ (Ug.T @ Xs @ Vg) @ Vg.T)
+hf_glram = rebuild(hf, Ug @ (Ug.T @ Xf @ Vg) @ Vg.T)
+print(f"\nSER (dB), B = {rank_joint}:  {'individual':>10s} {'joint SVD':>10s} {'GLRAM':>8s}")
+for name, h, hi, hj, hg in [("secondary", hs, hs_ind, hs_joint, hs_glram),
+                            ("feedback", hf, hf_ind, hf_joint, hf_glram)]:
+    print(f"  {name:10s} {-20 * np.log10(relerr(h, hi)):10.2f} {-20 * np.log10(relerr(h, hj)):10.2f} "
+          f"{-20 * np.log10(relerr(h, hg)):8.2f}")
+print(f"  GLRAM vs joint SVD bases: max principal angle U {np.degrees(sla.subspace_angles(U, Ug)).max():.1f} deg, "
+      f"V {np.degrees(sla.subspace_angles(V, Vg)).max():.1f} deg")
+# Same fit from a random orthonormal start, to check that the result does not
+# depend on starting from the joint SVD.
+U_rand = np.linalg.qr(np.random.default_rng(0).standard_normal(U.shape))[0]
+Ug_r, Vg_r = glram([Xs_n, Xf_n], U_rand, rank_joint)
+print(f"  GLRAM from a random start: SER secondary "
+      f"{-20 * np.log10(relerr(hs, rebuild(hs, Ug_r @ (Ug_r.T @ Xs @ Vg_r) @ Vg_r.T))):.2f}, feedback "
+      f"{-20 * np.log10(relerr(hf, rebuild(hf, Ug_r @ (Ug_r.T @ Xf @ Vg_r) @ Vg_r.T))):.2f}")
 
 
 # %% JOINT vs. INDIVIDUAL SVD: SHARED DIRECTIONS AND ERROR vs. COEFFICIENTS

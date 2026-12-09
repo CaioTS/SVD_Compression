@@ -316,7 +316,7 @@ def res_branches(B, extra_coefs=0, extra_ops=0):
     return nc + extra_coefs, nm + extra_coefs, no + extra_ops
 
 nshared = rank * (L + K)
-fir1 = (nsettle, 2 * nsettle, 2 * nsettle - 1)
+fir1 = (nfir, 2 * nfir, 2 * nfir - 1) # Same taps as the FIR-SVD (head + L x K tail)
 ind1 = res_branches(rank)
 core_ops = rank**2 + rank * (rank - 1) # r x r core: r^2 mult., r(r-1) sums
 joint_core = [res_branches(rank, rank**2, core_ops)[i] * 2 - (nshared if i < 2 else 0) for i in range(3)]
@@ -328,9 +328,12 @@ resources = {
     "Joint modal (shared A, B + G)": joint_modal,
 }
 print(f"\nResources, dissertation metric (two paths together):")
-print(f"{'Implementation':34s} {'N_C':>7s} {'N_M':>7s} {'N_O':>7s}")
+# Storage with a 16-bit word (fixed point, no quantization study yet) and
+# operations per second at the sampling rate.
+wordlen = 16
+print(f"{'Implementation':34s} {'N_C':>7s} {'N_M':>7s} {'N_O':>7s} {'kbit':>8s} {'Mops/s':>7s}")
 for name, (nc, nm, no) in resources.items():
-    print(f"{name:34s} {nc:7d} {nm:7d} {no:7d}")
+    print(f"{name:34s} {nc:7d} {nm:7d} {no:7d} {nm * wordlen / 1e3:8.1f} {no * fs / 1e6:7.2f}")
 print("Subspace check: max principal angle U_s x U_f = "
       f"{np.degrees(sla.subspace_angles(Us, Uf).max()):.1e} deg, "
       f"V_s x V_f = {np.degrees(sla.subspace_angles(Vs, Vf).max()):.1e} deg")
