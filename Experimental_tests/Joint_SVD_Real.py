@@ -75,6 +75,8 @@ ssa_L = 1000          # Rows of the Hankel matrix used to show the pairs (L >> p
 nacausal = 250        # Non-causal taps used to estimate the noise floor of the FIR
 rc_mode = "extend"    # choose_RC mode (methodology.py)
 rc_max_ratio = 1.5
+resync = True         # Remove the repeated (stale) IMU samples and resynchronize them
+                      # with DAC1 (see the DATA cell). False = raw data, as before.
 
 
 # %% DATA AND IDENTIFICATION (FIR-NLMS, one pass)
@@ -84,6 +86,42 @@ fs = 1.0 / np.median(np.diff(data.time.values)) # ~416 Hz
 x = data.dac1.values
 y_s = data.imu2accz.values - np.mean(data.imu2accz.values) # Secondary path output
 y_f = data.imu1accz.values - np.mean(data.imu1accz.values) # Feedback path output
+
+# Repeated IMU samples (capture bug). The IMU clocks are a little slower than the
+# loop, so the loop sometimes reads the same IMU sample twice (stale read): every
+# ~79 rows for IMU2 and ~117 rows for IMU1. Between two repeats the true sampling
+# instant drifts by one full sample, which modulates the response and puts
+# sidebands at f_mode +- k * fs / 79 (or / 117) in the FFT of the identified FIR.
+# Fix: drop the repeated IMU samples and interpolate the fresh ones back onto the
+# DAC1 grid at their sampling instants. DAC1 is not touched (each DAC1 sample did
+# reach the actuator), so both paths keep the same fs.
+def stale_rows(imu):
+    """Rows that repeat the previous IMU sample. A read during the register update
+    can change one axis, so a row is stale when >= 2 of the 3 accelerometer axes
+    repeat (3 equal axes by chance is negligible)."""
+    v = data[[f"{imu}acc{a}" for a in "xyz"]].values
+    return np.flatnonzero((v[1:] == v[:-1]).sum(axis=1) >= 2) + 1
+
+def resync_imu(y, stale):
+    """Drop the stale samples and put each fresh one at its sampling instant on the
+    DAC1 grid. Between two repeats a and b the age of the sample read falls
+    linearly from 1 to 0 samples (the IMU is slower than the loop)."""
+    k = np.arange(len(y))
+    age = np.zeros(len(y))
+    for a, b in zip(np.r_[0, stale], np.r_[stale, len(y)]):
+        age[a:b] = (b - k[a:b]) / (b - a)
+    keep = np.setdiff1d(k, stale)
+    return np.interp(k, k[keep] - age[keep], y[keep])
+
+if resync:
+    for imu, name in [("imu2", "secondary"), ("imu1", "feedback")]:
+        st = stale_rows(imu)
+        period = np.median(np.diff(st))
+        print(f"{imu} ({name}): {len(st)} repeated samples, one every {period:.0f} rows "
+              f"-> IMU rate {fs * (1 - len(st) / len(x)):.2f} Hz, sidebands every "
+              f"{fs / period:.2f} Hz")
+    y_s = resync_imu(y_s, stale_rows("imu2"))
+    y_f = resync_imu(y_f, stale_rows("imu1"))
 
 # Excitation check (Arranjo experimental): sampling period, distribution and
 # whiteness of the DAC1 noise. Whiteness: fraction of the normalized
